@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>素因数カスケード</title>
+<meta name="claude:search" content="落ちる数を2つの因数に割って置き、同じ数を3つ並べて消すパズルゲーム。数はゆっくり落ち、連鎖するとふるいで素数の倍数をまとめて消せる。">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f1f6f5;--ink:#12302e;--slot:#dbe8e6}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e2624;--ink:#e4f4f1;--slot:#173835}}
+:root[data-theme=dark]{--bg:#0e2624;--ink:#e4f4f1;--slot:#173835}
+*{box-sizing:inherit}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "Hiragino Maru Gothic ProN","Yu Gothic",sans-serif}
+main{max-width:380px;margin:auto;padding:12px 16px}h1{font-size:24px;margin:0}
+.r{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center}
+button{font:inherit;color:var(--ink);background:var(--slot);border:2px solid transparent;border-radius:8px;padding:6px 10px}
+button[aria-pressed=true]{border-color:var(--ink)}
+#board{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
+#board button{aspect-ratio:1.25;padding:0;font-size:20px;font-weight:bold}
+#board .n{color:#102220;background:hsl(var(--h) 70% 72%)}
+#board .fall{border-color:var(--ink)}
+#now{font-size:30px}
+</style></head><body><main>
+<h1>素因数カスケード</h1>
+<div class="r">落とす数 <b id="now"></b><span id="next"></span></div>
+<div class="r" id="splits"></div>
+<div class="r"><button id="play">スタート</button><button id="drop">すぐ落とす</button></div>
+<div id="wait"></div>
+<div id="board"></div>
+<p id="msg" aria-live="polite"></p>
+<div class="r" id="sieve"></div>
+<div class="r"><span id="score"></span><button id="reset">最初から</button></div>
+<p>数は上で一定時間止まってから落ちます。考える時間は7秒から始まり、1回ごとに0.1秒ずつ短くなります(最短3秒)。その間や落下中に割り方を選び、列をタップして左右に動かします。2つに割ると、左の数がその列、右の数が右隣の列に落ちます(右端では左に1列ずれます)。同じ数が縦か横に3つ以上並ぶと消えます。<br><b>ふるい</b>:1手で3連鎖以上すると1回分もらえ、ためておけます。盤面の下のボタンで素数(2、3、5、7、11、13)を選ぶと、その倍数がすべて消えて上のブロックが下に詰まります。ふるいで消した分は得点になりませんが、続く連鎖は得点になります。名前は素数を見つける「エラトステネスのふるい」に由来します。<br>どれかの列が8段目に届くと終了です。</p>
+</main><script>
+const W=5,H=8,STEP=1200,$=id=>document.getElementById(id);
+let cols,queue,split,score,sieves,over,fx,fy,timer,running,count,wait,acc;
+const thinkTime=()=>Math.max(3000,7000-count*100);
+const showWait=()=>{$('wait').textContent=wait>0?`考える時間 あと${Math.ceil(wait/1000)}秒`:'落下中'};
+const pick=a=>a[Math.random()*a.length|0];
+const gen=()=>Math.random()<.22?pick([2,3,5,2,3,5,7,11,13]):pick([4,6,6,8,9,10,12,12,15,18,20,24,36]);
+const say=t=>$('msg').textContent=t;
+function btn(parent,text,fn,on){const b=document.createElement('button');b.textContent=text;b.onclick=fn;if(on!==undefined)b.setAttribute('aria-pressed',on);$(parent).append(b);return b}
+const cells=[];
+for(let y=H-1;y>=0;y--)for(let x=0;x<W;x++){const b=btn('board','',()=>move(x));cells.push({b,x,y})}
+function falling(){
+  if(!split)return[[fx,queue[0]]];
+  const l=Math.min(fx,W-2);return[[l,split[0]],[l+1,split[1]]];
+}
+function paint(){
+  const f=over?[]:falling();
+  for(const {b,x,y} of cells){
+    const p=y===fy&&f.find(q=>q[0]===x),n=p?p[1]:cols[x][y];
+    b.textContent=n||'';b.className=n?(p?'n fall':'n'):'';
+    b.style.setProperty('--h',(n||0)*47%360);
+    b.setAttribute('aria-label',`${x+1}列目 ${n||'空き'}`);
+  }
+}
+function draw(){
+  const v=queue[0];$('now').textContent=v;$('next').textContent='次は '+queue.slice(1).join('、');
+  $('splits').textContent='';
+  btn('splits','割らない',()=>{split=null;draw()},!split);
+  for(let a=2;a<v;a++)if(v%a==0){const p=[a,v/a];btn('splits',p.join('×'),()=>setSplit(p),!!split&&split[0]==a)}
+  $('sieve').textContent=sieves?`ふるい ${sieves}回:`:'';
+  if(sieves&&!over)for(const p of [2,3,5,7,11,13])btn('sieve',p+'の倍数',()=>useSieve(p));
+  $('score').textContent=`得点 ${score}`;
+  $('play').textContent=running?'一時停止':'スタート';
+  showWait();paint();
+}
+const free=list=>list.every(([x])=>cols[x].length<=fy);
+function setSplit(p){
+  const old=split;split=p;
+  if(!free(falling())){split=old;say('横がふさがっていて割れません。')}
+  draw();
+}
+function move(x){
+  if(over||!running)return;
+  const old=fx;fx=x;
+  if(!free(falling()))fx=old;
+  paint();
+}
+function run(on){
+  running=on&&!over;clearInterval(timer);
+  if(running)timer=setInterval(tick,100);
+  draw();
+}
+function tick(){
+  if(wait>0){wait-=100;showWait();return}
+  if((acc+=100)<STEP)return;
+  acc=0;
+  if(falling().some(([x])=>cols[x].length>=fy))land();
+  else{fy--;paint()}
+}
+function land(){
+  for(const [x,n] of falling())cols[x].push(n);
+  queue.shift();queue.push(gen());split=null;fy=H-1;count++;wait=thinkTime();acc=0;finish('');
+}
+function resolve(){
+  let chain=0,gain=0;
+  for(;;){
+    const hit=new Set;
+    for(let x=0;x<W;x++)for(let y=0;y<H;y++){const n=cols[x][y];if(!n)continue;
+      for(const [dx,dy] of [[1,0],[0,1]]){const r=[[x,y]];
+        while(cols[x+dx*r.length]?.[y+dy*r.length]===n)r.push([x+dx*r.length,y+dy*r.length]);
+        if(r.length>2)r.forEach(c=>hit.add(c+''))}}
+    if(!hit.size)return{chain,gain};
+    chain++;
+    cols=cols.map((c,x)=>c.filter((n,y)=>{if(!hit.has(x+','+y))return true;gain+=n*chain;return false}));
+  }
+}
+function finish(head){
+  const {chain,gain}=resolve();score+=gain;
+  if(chain>=3)sieves++;
+  over=cols.some(c=>c.length>=H);
+  say(over?`終了です。得点は${score}でした。`:chain?`${head}${chain}連鎖で+${gain}点。`+(chain>=3?'ふるいを獲得しました。':''):head);
+  if(over)run(false);else draw();
+}
+function useSieve(p){sieves--;cols=cols.map(c=>c.filter(n=>n%p));finish(`${p}の倍数をふるい落としました。`)}
+function reset(){
+  cols=Array.from({length:W},()=>[]);queue=[gen(),gen(),gen(),gen()];split=null;score=0;sieves=0;over=false;fx=2;fy=H-1;count=0;wait=thinkTime();acc=0;
+  say('スタートを押すと数が落ち始めます。');run(false);
+}
+$('reset').onclick=reset;
+$('play').onclick=()=>{if(!over){say('');run(!running)}};
+$('drop').onclick=()=>{if(over||!running)return;while(!falling().some(([x])=>cols[x].length>=fy))fy--;land();if(!over)run(true)};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&running)run(false)});
+reset();
+</script></body></html>
